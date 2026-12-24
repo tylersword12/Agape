@@ -1,0 +1,54 @@
+name: Build and release
+
+# Publishing a release tagged v1, v2, v3... builds that version and adds the
+# files to it. Boards install it within the hour. A push to main only checks
+# that the code compiles; nothing reaches the boards.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Read the version from the tag
+        if: github.ref_type == 'tag'
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[1-9][0-9]{0,8}$ ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' won't work. Use v and a whole number, like v1 or v2."
+            exit 1
+          fi
+          echo "FW_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Compile
+        run: |
+          pip install pioarduino
+          pio run -e agape
+          mkdir out
+          cp .pio/build/agape/firmware.bin out/agape.bin
+          cp .pio/build/agape/firmware.factory.bin out/agape-first-install.bin
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Made on the website? The release exists already. Only a tag pushed? Make it.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Version $FW_VERSION" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" out/*.bin --clobber

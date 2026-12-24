@@ -16,11 +16,11 @@ Don't tick "pre-release": the boards ignore those.
 1. Download `agape-first-install.bin` from the newest release.
 2. In Chrome or Edge, open https://espressif.github.io/esptool-js/, plug in the board and press **Connect**. If it won't connect, hold BOOT while plugging it in.
 3. Set the flash address to `0x0`, choose the file, press **Program**, then unplug and replug the board.
-4. Scan the code on the screen and fill in the form. Pick a different board number (1 to 8) but the same secret code on each board.
+4. Tap **Next** on the screen and it walks you through WiFi, your name, a board number and the secret code, all on the board itself. (**Use a phone** does the same from a phone.) Pick a different board number (1 to 8) but the same secret code on each board.
 
 ## Sending notes
 
-Pick **Everyone** or one person next to "To" (with four or more people, tap **Change** for the full list), then tap a quick message. For longer notes, open the address shown in Settings on a phone on the same WiFi. A person's name appears in the row once their board has been online.
+Pick **Everyone** or one person next to "To" (with four or more people, tap **Change** for the full list), then tap a quick message, or **Write** to type your own. You can also open the address shown in Settings on a phone on the same WiFi. A person's name appears in the row once their board has been online.
 
 Each board keeps the newest note from each person. If someone sends you two before you look, you see the second.
 
@@ -33,7 +33,7 @@ Edit the code (mostly `src/main.cpp`) and push to `main`. GitHub checks that it 
 
 ## Privacy
 
-This repo is public, so don't put names, WiFi passwords or your secret code in the code. They belong in the setup form, which saves them only on the board.
+This repo is public, so don't put names, WiFi passwords or your secret code in the code. They belong in the setup screen, which saves them only on the board.
 
 Notes travel through a free public message server without encryption. The secret code makes yours hard to find, but don't send anything truly private.
 

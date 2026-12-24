@@ -3,7 +3,7 @@
   Hosyond 3.5" ESP32-S3 touchscreen (model ES3C35P)
 
   All boards run exactly the same program. Everything personal (WiFi, names,
-  shared code) is typed in on a phone during setup and stored on
+  shared code) is typed in on the screen (or a phone) and stored on
   the board, so nothing private is kept in this file or on GitHub.
 
   Updates: once an hour the board asks GitHub for the newest release of the
@@ -88,7 +88,8 @@ void applyTheme(int i) {
 }
 
 // ---------- state ----------
-enum Screen { SCREEN_HOME, SCREEN_MENU, SCREEN_WIFI_SETUP, SCREEN_UPDATE, SCREEN_PICK };
+enum Screen { SCREEN_HOME, SCREEN_MENU, SCREEN_WIFI_SETUP, SCREEN_UPDATE, SCREEN_PICK,
+              SCREEN_SETUP, SCREEN_NETS, SCREEN_BOARD, SCREEN_KEYS };
 Screen screen = SCREEN_HOME;
 
 // Boards are numbered 1 to MAX_BOARDS. The newest note from each person is kept.
@@ -159,6 +160,7 @@ void drawTitleBar(const String& title, const char* button) {
   tft.setTextColor(TFT_WHITE, C_MAIN);
   tft.setTextDatum(ML_DATUM);
   tft.drawString(title.c_str(), 12, 20);
+  if (!button[0]) return;
   tft.fillRoundRect(390, 6, 80, 28, 14, C_DEEP);
   tft.setTextColor(TFT_WHITE, C_DEEP);
   tft.setTextDatum(MC_DATUM);
@@ -309,7 +311,8 @@ void drawTargets() {
 void drawButtons() {
   if (screen != SCREEN_HOME) return;
   dirty = true;
-  for (int i = 0; i < 4; i++) drawButton(8 + i * 118, 244, 110, 68, QUICK_LABELS[i], C_MAIN);
+  for (int i = 0; i < 4; i++) drawButton(6 + i * 94, 244, 90, 68, QUICK_LABELS[i], C_MAIN);
+  drawButton(6 + 4 * 94, 244, 92, 68, "Write", C_DEEP);
 }
 
 void redrawAll() {
@@ -427,11 +430,13 @@ String htmlEsc(String s) {
   return s;
 }
 
+void drawSetup();
+
 void drawSetupScreen(const char* note) {
   dirty = true;
   screen = SCREEN_WIFI_SETUP;
   tft.fillScreen(C_BG);
-  drawTitleBar("Setup", "Cancel");
+  drawTitleBar("Setup with a phone", note ? "" : "Back");
   tft.fillRoundRect(10, 50, 460, 190, 14, C_CARD);
   tft.drawRoundRect(10, 50, 460, 190, 14, C_MAIN);
 
@@ -495,8 +500,8 @@ void enterWifiSetup() {
 void exitWifiSetup() {
   dns.stop();
   WiFi.softAPdisconnect(true);
-  connectWifi();
-  redrawAll();
+  WiFi.mode(WIFI_STA);
+  drawSetup();
 }
 
 // ---------- messaging ----------
@@ -506,8 +511,8 @@ void exitWifiSetup() {
 //   <from>/seen/<to>   "I read your note"
 // Payload:  TYPE|id|name|text   A = note to everyone, P = note to one person,
 //                               N = name, S = seen
-void sendNote(const String& text, int to) {
-  if (!mqtt.connected()) { setStatus("Offline :(", 3000); return; }
+bool sendNote(const String& text, int to) {
+  if (!mqtt.connected()) { setStatus("Offline :(", 3000); return false; }
   String payload = String(to ? "P" : "A") + "|" + String(esp_random(), HEX) + "|" + myName + "|" + text;
   bool ok = true;
   for (int b = 1; b <= MAX_BOARDS; b++) {
@@ -516,6 +521,7 @@ void sendNote(const String& text, int to) {
     if (!mqtt.publish(topic.c_str(), payload.c_str(), true)) ok = false;
   }
   setStatus(ok ? "Sent to " + cutTo(to ? names[to] : String("everyone"), 10) : String("Not sent, try again"), 3000);
+  return ok;
 }
 
 void saveNote(int b) {
@@ -802,6 +808,25 @@ void handleSend() {
   web.send(303);
 }
 
+void saveSetup(const String& ssid, const String& pass, const String& name, int board, String code) {
+  code.toLowerCase();                 // so capitals can't stop two boards from matching
+  if (board < 1 || board > MAX_BOARDS) board = 1;
+  prefs.putString("ssid", ssid);
+  prefs.putString("pass", pass);
+  prefs.putString("name", name);
+  // new number or new code = different people, so forget the old notes and names
+  if (board != me || !(code == pairCode)) {
+    for (int b = 1; b <= MAX_BOARDS; b++) {
+      notes[b] = Note();
+      saveNote(b);
+      prefs.putString(("name" + String(b)).c_str(), "");
+    }
+    prefs.putInt("shown", 0);
+  }
+  prefs.putInt("board", board);
+  prefs.putString("code", code);
+}
+
 void goBack() { web.sendHeader("Location", "/"); web.send(303); }
 
 void handleWifiSave() {
@@ -819,22 +844,7 @@ void handleWifiSave() {
   for (unsigned int i = 0; i < code.length(); i++) if (!isalnum((unsigned char)code[i])) codeOk = false;
   if (!ssid.length() || !name.length() || !codeOk) { goBack(); return; }
 
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", pass);
-  prefs.putString("name", name);
-  int board = atoi(web.arg("b").c_str());
-  if (board < 1 || board > MAX_BOARDS) board = 1;
-  // new number or new code = different people, so forget the old notes and names
-  if (board != me || !(code == pairCode)) {
-    for (int b = 1; b <= MAX_BOARDS; b++) {
-      notes[b] = Note();
-      saveNote(b);
-      prefs.putString(("name" + String(b)).c_str(), "");
-    }
-    prefs.putInt("shown", 0);
-  }
-  prefs.putInt("board", board);
-  prefs.putString("code", code);
+  saveSetup(ssid, pass, name, atoi(web.arg("b").c_str()), code);
   web.send(200, "text/html", page(
     "<form><h2>Saved!</h2><p>Agape is restarting and joining <b>" + htmlEsc(ssid) +
     "</b>. You can close this page.</p></form>"));
@@ -853,11 +863,388 @@ void handleNotFound() {
   }
 }
 
+// ---------- on-screen keyboard ----------
+enum Field { FIELD_NOTE, FIELD_SSID, FIELD_PASS, FIELD_NAME, FIELD_CODE };
+Field keyField;
+String keyText, keyMsg, draft;        // draft = unsent note, kept if you cancel
+int keyPage = 0, keyShift = 0;        // shift: 0 off, 1 next letter, 2 locked
+unsigned long keyDownAt = 0, keyRepeatAt = 0;
+
+const char* KEYS[3][3] = {
+  { "qwertyuiop", "asdfghjkl",  "zxcvbnm" },
+  { "1234567890", "-_.,!?@#$%", "&*+=/:;" },
+  { "()[]{}<>^~", "'\"\\|`",    ""        },
+};
+const int KEY_SHIFT = 1, KEY_BACK = 2, KEY_PAGE = 3, KEY_DONE = 4;   // others = the letter
+
+// what the setup screens are working on; nothing is saved until "Save"
+String editSsid, editPass, editName, editCode, pickSsid, setupMsg;
+bool pickSecure = true, wizard = false;
+int editBoard = 0;
+
+int keyRow(int r) { return 98 + r * 54; }
+
+int keyAt(int x, int y) {
+  if (y < 95) return 0;
+  int r = min(3, (y - 95) / 54);
+  if (r == 3) return x < 92 ? KEY_PAGE : x < 282 ? ' ' : x < 330 ? '.' : KEY_DONE;
+  if (r == 2 && x < 72) return KEY_SHIFT;
+  if (r == 2 && x >= 408) return KEY_BACK;
+  const char* k = KEYS[keyPage][r];
+  int n = strlen(k), left = (480 - n * 48) / 2;
+  if (x < left || x >= left + n * 48) {          // a near miss counts as the end key
+    if (!n || x < left - 24 || x >= left + n * 48 + 24) return 0;
+    x = x < left ? left : left + n * 48 - 1;
+  }
+  char c = k[(x - left) / 48];
+  return keyPage == 0 && keyShift ? toupper(c) : c;
+}
+
+void drawKey(int x, int y, int w, const char* label, bool special, bool down) {
+  uint16_t fill = down ? C_DEEP : special ? C_MAIN : C_CARD;
+  tft.fillRoundRect(x + 2, y, w - 4, 48, 8, fill);
+  tft.setTextColor(down || special ? (uint16_t)TFT_WHITE : C_TEXT, fill);
+  tft.setFont(special ? &FreeSansBold9pt7b : &FreeSansBold12pt7b);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(label, x + w / 2, y + 24);
+}
+
+String keyTitle() {
+  if (keyMsg.length()) return keyMsg;
+  switch (keyField) {
+    case FIELD_NOTE: return "To " + targetName(target) + "  " + String((int)keyText.length()) + "/140";
+    case FIELD_SSID: return "Name of your WiFi";
+    case FIELD_PASS: return "Password for " + shortName(pickSsid);
+    case FIELD_NAME: return "Your name";
+    default:         return "Secret code, 12 or more (" + String((int)keyText.length()) + ")";
+  }
+}
+
+void drawKeyboard(int pressed = 0) {
+  screen = SCREEN_KEYS;
+  dirty = true;
+  tft.fillScreen(C_BG);
+  drawTitleBar(keyTitle(), "Cancel");
+
+  // what has been typed: the last two lines of it
+  tft.fillRoundRect(6, 44, 468, 48, 8, C_CARD);
+  tft.drawRoundRect(6, 44, 468, 48, 8, C_MAIN);
+  tft.setFont(&FreeSans9pt7b);
+  tft.setTextColor(C_TEXT, C_CARD);
+  tft.setTextDatum(ML_DATUM);
+  String before, line;
+  for (unsigned int i = 0; i < keyText.length(); i++) {
+    String longer = line + keyText.substring(i, i + 1);
+    if (tft.textWidth(longer.c_str()) > 440) { before = line; line = keyText.substring(i, i + 1); }
+    else line = longer;
+  }
+  int y = before.length() ? 80 : 68;
+  if (before.length()) tft.drawString(before.c_str(), 16, 57);
+  tft.drawString(line.c_str(), 16, y);
+  tft.fillRect(18 + tft.textWidth(line.c_str()), y - 9, 2, 18, C_DEEP);   // cursor
+
+  for (int r = 0; r < 3; r++) {
+    const char* k = KEYS[keyPage][r];
+    int n = strlen(k), left = (480 - n * 48) / 2;
+    for (int i = 0; i < n; i++) {
+      char c = keyPage == 0 && keyShift ? toupper(k[i]) : k[i];
+      char label[2] = { c, 0 };
+      drawKey(left + i * 48, keyRow(r), 48, label, false, pressed == c);
+    }
+  }
+  const char* shift = keyPage == 0 ? (keyShift == 2 ? "CAPS" : "Shift") : keyPage == 1 ? "#+=" : "123";
+  drawKey(0, keyRow(2), 70, shift, true, pressed == KEY_SHIFT || (keyPage == 0 && keyShift));
+  drawKey(410, keyRow(2), 70, "Del", true, pressed == KEY_BACK);
+  drawKey(0, keyRow(3), 92, keyPage ? "abc" : "123", true, pressed == KEY_PAGE);
+  drawKey(92, keyRow(3), 190, "space", false, pressed == ' ');
+  drawKey(282, keyRow(3), 48, ".", false, pressed == '.');
+  drawKey(330, keyRow(3), 150, keyField == FIELD_NOTE ? "Send" : "Done", true, pressed == KEY_DONE);
+}
+
+void openKeyboard(Field f, const String& text) {
+  keyField = f;
+  keyText = text;
+  keyMsg = "";
+  keyPage = 0;
+  keyShift = (f == FIELD_NOTE || f == FIELD_NAME) && !text.length() ? 1 : 0;
+  drawKeyboard();
+}
+
+void deleteLast() {
+  int n = keyText.length();
+  // letters typed on a phone, like e with an accent, can be more than one byte
+  while (n > 1 && ((uint8_t)keyText[n - 1] & 0xC0) == 0x80) n--;
+  if (n > 0) keyText = keyText.substring(0, n - 1);
+}
+
+// ---------- setup on the screen ----------
+const int MAX_NETS = 20;
+String netName[MAX_NETS];
+bool netSecure[MAX_NETS];
+int netRssi[MAX_NETS], netCount = 0, netPage = 0;
+
+int firstMissing() {
+  if (!editSsid.length()) return 0;
+  if (!editName.length()) return 1;
+  if (!editBoard) return 2;
+  if (editCode.length() < 12) return 3;
+  return -1;
+}
+
+void drawSetup() {
+  screen = SCREEN_SETUP;
+  dirty = true;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Setup", pairCode.length() ? "Cancel" : "");
+  const char* labels[4] = { "WiFi", "Your name", "Board number", "Secret code" };
+  String values[4] = { editSsid, editName, editBoard ? String(editBoard) : String(""), editCode };
+  for (int i = 0; i < 4; i++) {
+    int y = 48 + i * 48;
+    tft.fillRoundRect(10, y, 460, 43, 10, C_CARD);
+    tft.drawRoundRect(10, y, 460, 43, 10, C_MAIN);
+    tft.setFont(&FreeSansBold9pt7b);
+    tft.setTextColor(C_TEXT, C_CARD);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString(labels[i], 24, y + 21);
+    String v = values[i].length() ? values[i] : String("tap to fill in");
+    tft.setFont(&FreeSans9pt7b);
+    tft.setTextColor(values[i].length() ? C_TEXT : C_MAIN, C_CARD);
+    while (v.length() > 3 && tft.textWidth(v.c_str()) > 280) v = cutTo(v, v.length() - 1);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(v.c_str(), 456, y + 21);
+  }
+  tft.setFont(&FreeSans9pt7b);
+  tft.setTextColor(C_DEEP, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(setupMsg.length() ? setupMsg.c_str() : "Everyone uses the same code, but a different number", 240, 252);
+  drawButton(10, 268, 225, 46, "Use a phone", C_MAIN);
+  drawButton(245, 268, 225, 46, firstMissing() < 0 ? "Save" : "Next", C_DEEP);
+}
+
+void drawNets() {
+  screen = SCREEN_NETS;
+  dirty = true;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Pick your WiFi", "Cancel");
+  for (int i = 0; i < 5 && netPage * 5 + i < netCount; i++) {
+    int k = netPage * 5 + i, y = 48 + i * 43;
+    tft.fillRoundRect(10, y, 460, 38, 10, C_CARD);
+    tft.drawRoundRect(10, y, 460, 38, 10, C_MAIN);
+    tft.setFont(&FreeSansBold9pt7b);
+    tft.setTextColor(C_TEXT, C_CARD);
+    tft.setTextDatum(ML_DATUM);
+    String v = netName[k];
+    while (v.length() > 3 && tft.textWidth(v.c_str()) > 290) v = cutTo(v, v.length() - 1);
+    tft.drawString(v.c_str(), 24, y + 19);
+    tft.setFont(&FreeSans9pt7b);
+    tft.setTextColor(C_MAIN, C_CARD);
+    tft.setTextDatum(MR_DATUM);
+    String info = signalWord(netRssi[k]) + (netSecure[k] ? "" : ", no password");
+    tft.drawString(info.c_str(), 456, y + 19);
+  }
+  if (!netCount) {
+    tft.setFont(&FreeSans9pt7b);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("No networks found.", 240, 130);
+    tft.drawString("Agape needs 2.4 GHz WiFi, not 5 GHz.", 240, 156);
+  }
+  drawButton(10, 268, 148, 46, "Scan again", C_MAIN);
+  drawButton(166, 268, 148, 46, "Not listed", C_MAIN);
+  if (netCount > 5) drawButton(322, 268, 148, 46, "More", C_MAIN);
+}
+
+void drawNotice(const String& a, const String& b) {
+  dirty = true;
+  tft.fillScreen(C_BG);
+  drawHeart(240, 110, 36, C_DEEP);
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setFont(&FreeSansBold12pt7b);
+  tft.drawString(a.c_str(), 240, 200);
+  tft.setFont(&FreeSans9pt7b);
+  tft.drawString(b.c_str(), 240, 235);
+  flush();
+}
+
+void scanNets() {
+  drawNotice("Looking for WiFi...", "This takes a few seconds");
+  if (!WiFi.isConnected()) WiFi.disconnect();    // a scan can't run while it's trying to join
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  netCount = netPage = 0;
+  for (int i = 0; i < n && netCount < MAX_NETS; i++) {   // strongest first
+    String s = WiFi.SSID(i);
+    bool skip = !s.length();
+    for (int k = 0; k < netCount; k++) if (netName[k] == s) skip = true;
+    if (skip) continue;
+    netName[netCount] = s;
+    netRssi[netCount] = WiFi.RSSI(i);
+    netSecure[netCount++] = WiFi.encryptionType(i) != WIFI_AUTH_OPEN;
+  }
+  WiFi.scanDelete();
+  drawNets();
+}
+
+void drawBoards() {
+  screen = SCREEN_BOARD;
+  dirty = true;
+  tft.fillScreen(C_BG);
+  drawTitleBar("Pick a number nobody else has", "Cancel");
+  for (int b = 1; b <= MAX_BOARDS; b++) {
+    int x = 10 + (b - 1) % 4 * 117, y = 56 + (b - 1) / 4 * 128;
+    drawButton(x, y, 109, 118, String(b), b == editBoard ? C_DEEP : C_MAIN);
+    if (names[b].length() && b != me) {          // already taken by someone
+      tft.setFont(&FreeSans9pt7b);
+      tft.drawString(cutTo(names[b], 9).c_str(), x + 54, y + 88);
+    }
+  }
+}
+
+void openSetupItem(int i) {
+  setupMsg = "";
+  if (i == 0) scanNets();
+  else if (i == 1) openKeyboard(FIELD_NAME, editName);
+  else if (i == 2) drawBoards();
+  else openKeyboard(FIELD_CODE, editCode);
+}
+
+// First time: go straight on to the next empty line
+void setupItemDone() {
+  int next = firstMissing();
+  if (wizard && next >= 0) openSetupItem(next);
+  else drawSetup();
+}
+
+void enterSetup() {
+  mqtt.disconnect();
+  editSsid = savedSsid; editPass = savedPass;
+  editName = myName;    editCode = pairCode;
+  editBoard = pairCode.length() ? me : 0;
+  wizard = !pairCode.length();
+  setupMsg = "";
+  drawSetup();
+}
+
+void leaveSetup() {
+  if (!WiFi.isConnected()) connectWifi();
+  lastMqttTry = 0;
+  redrawAll();
+}
+
+// Try the WiFi first, so a typo in the password shows up right here
+void trySaveSetup() {
+  if (!(editSsid == savedSsid && editPass == savedPass)) {
+    drawNotice("Connecting...", shortName(editSsid));
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    delay(300);
+    WiFi.begin(editSsid.c_str(), editPass.c_str());
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) delay(100);
+    if (WiFi.status() != WL_CONNECTED) {
+      setupMsg = WiFi.status() == WL_NO_SSID_AVAIL ? "Can't find that WiFi. Is it 2.4 GHz and in range?"
+                                                  : "Couldn't connect. Check the WiFi password.";
+      WiFi.disconnect();
+      drawSetup();
+      return;
+    }
+  }
+  saveSetup(editSsid, editPass, editName, editBoard, editCode);
+  drawNotice("Saved!", "Agape is restarting");
+  delay(1200);
+  ESP.restart();
+}
+
+// Waiting on someone to finish setup? Then messages and updates can wait.
+bool inSetup() {
+  return screen == SCREEN_WIFI_SETUP || screen == SCREEN_SETUP || screen == SCREEN_NETS ||
+         screen == SCREEN_BOARD || (screen == SCREEN_KEYS && keyField != FIELD_NOTE);
+}
+
+// "Done" or "Send" on the keyboard
+void keyboardDone() {
+  String t = keyText;
+  if (keyField != FIELD_PASS) t.trim();
+  if (keyField == FIELD_NOTE || keyField == FIELD_NAME) t.replace("|", "/");
+
+  switch (keyField) {
+    case FIELD_NOTE:
+      if (!t.length()) { keyMsg = "Type something first"; break; }
+      if (!mqtt.connected()) { keyMsg = "Offline, try again soon"; break; }
+      if (!sendNote(t, target)) { keyMsg = "Not sent, try again"; break; }
+      draft = "";
+      redrawAll();
+      return;
+    case FIELD_SSID:
+      if (!t.length()) { keyMsg = "Type the name first"; break; }
+      pickSsid = t; pickSecure = false;          // unknown, so any password is allowed
+      openKeyboard(FIELD_PASS, "");
+      return;
+    case FIELD_PASS:
+      if (!t.length() && pickSsid == savedSsid) t = savedPass;   // left blank = no change
+      if (pickSecure && t.length() < 8) { keyMsg = "WiFi passwords have 8 or more"; break; }
+      editSsid = pickSsid; editPass = t;
+      setupItemDone();
+      return;
+    case FIELD_NAME:
+      if (!t.length()) { keyMsg = "Type your name first"; break; }
+      editName = t;
+      setupItemDone();
+      return;
+    case FIELD_CODE:
+      if (t.length() < 12) { keyMsg = "Needs 12 or more, has " + String((int)t.length()); break; }
+      editCode = t;
+      setupItemDone();
+      return;
+  }
+  drawKeyboard();
+}
+
+void keyboardTap(int x, int y) {
+  if (y < 45) {
+    if (x > 385) {                               // Cancel
+      if (keyField == FIELD_NOTE) { draft = keyText; redrawAll(); }
+      else drawSetup();
+    }
+    return;
+  }
+  int k = keyAt(x, y);
+  if (!k) return;
+  keyMsg = "";
+  drawKeyboard(k);                               // show the key pressed
+  flush();
+  if (k == KEY_DONE) { keyboardDone(); return; }
+  if (k == KEY_BACK) deleteLast();
+  else if (k == KEY_PAGE) { keyPage = keyPage ? 0 : 1; keyShift = 0; }
+  else if (k == KEY_SHIFT) {
+    if (keyPage) keyPage = 3 - keyPage;
+    else keyShift = (keyShift + 1) % 3;
+  } else {
+    unsigned int most = keyField == FIELD_NOTE ? 140 : keyField == FIELD_PASS ? 63 :
+                        keyField == FIELD_NAME ? 16 : keyField == FIELD_CODE ? 40 : 32;
+    if (keyField == FIELD_CODE && !isalnum(k)) keyMsg = "Letters and numbers only";
+    else if (keyText.length() >= most) keyMsg = "That's the longest it can be";
+    else keyText += (char)k;
+    if (keyShift == 1) keyShift = 0;
+  }
+  drawKeyboard();
+}
+
 // ---------- touch ----------
 void handleTouch() {
   int x, y;
   bool down = readTouch(x, y);
   bool tapped = down && !touching && millis() - lastTouch > 150;
+  if (down && !touching) keyDownAt = millis();
+  // holding Del keeps deleting
+  if (down && touching && screen == SCREEN_KEYS && keyAt(x, y) == KEY_BACK &&
+      millis() - keyDownAt > 500 && millis() - keyRepeatAt > 80) {
+    keyRepeatAt = millis();
+    deleteLast();
+    drawKeyboard(KEY_BACK);
+  }
+  if (!down && touching && screen == SCREEN_KEYS) drawKeyboard();
   touching = down;
   if (down) lastTouch = millis();
   if (!tapped) return;                           // holding a finger down counts once
@@ -871,9 +1258,11 @@ void handleTouch() {
       if (n > 3) drawPicker();
       else if (x >= 43 && i < n) { target = list[i]; drawTargets(); }
     } else if (y >= 240) {                       // quick-send buttons
-      int i = (x - 8) / 118;
-      if (i >= 0 && i < 4) {
-        drawButton(8 + i * 118, 244, 110, 68, QUICK_LABELS[i], C_DEEP);   // pressed flash
+      int i = max(0, x - 4) / 94;
+      if (i >= 4) {
+        openKeyboard(FIELD_NOTE, draft);
+      } else {
+        drawButton(6 + i * 94, 244, 90, 68, QUICK_LABELS[i], C_DEEP);   // pressed flash
         flush();
         sendNote(QUICK_MSGS[i], target);
         delay(120);
@@ -910,7 +1299,7 @@ void handleTouch() {
         checkForUpdate();
         redrawCurrent();
       } else if (x < 162) {
-        enterWifiSetup();
+        enterSetup();
       } else if (!forgetArmed) {                 // ask for a second tap
         forgetArmed = true;
         forgetArmedAt = millis();
@@ -921,12 +1310,51 @@ void handleTouch() {
         prefs.putString("ssid", "");
         prefs.putString("pass", "");
         WiFi.disconnect(true);
-        enterWifiSetup();
+        enterSetup();
       }
     }
 
   } else if (screen == SCREEN_WIFI_SETUP) {
-    if (y < 45 && x > 385) exitWifiSetup();      // Cancel
+    if (y < 45 && x > 385) exitWifiSetup();      // Back
+
+  } else if (screen == SCREEN_KEYS) {
+    keyboardTap(x, y);
+
+  } else if (screen == SCREEN_SETUP) {
+    if (y < 45) {
+      if (x > 385 && pairCode.length()) leaveSetup();
+    } else if (y < 240) {
+      openSetupItem((y - 45) / 49);
+    } else if (y >= 262) {
+      if (x < 240) enterWifiSetup();
+      else if (firstMissing() >= 0) openSetupItem(firstMissing());
+      else trySaveSetup();
+    }
+
+  } else if (screen == SCREEN_NETS) {
+    int k = netPage * 5 + (y - 46) / 43;
+    if (y < 45) {
+      if (x > 385) drawSetup();
+    } else if (y < 261) {
+      if (k < netCount) {
+        pickSsid = netName[k];
+        pickSecure = netSecure[k];
+        if (pickSecure) openKeyboard(FIELD_PASS, "");
+        else { editSsid = pickSsid; editPass = ""; setupItemDone(); }
+      }
+    } else if (y >= 264) {
+      if (x < 162) scanNets();
+      else if (x < 318) openKeyboard(FIELD_SSID, "");
+      else if (netCount > 5) { netPage = (netPage + 1) * 5 < netCount ? netPage + 1 : 0; drawNets(); }
+    }
+
+  } else if (screen == SCREEN_BOARD) {
+    if (y < 45) {
+      if (x > 385) drawSetup();
+    } else if (y >= 52) {
+      editBoard = min(3, max(0, x - 6) / 117) + 1 + (y >= 180 ? 4 : 0);
+      setupItemDone();
+    }
   }
 }
 
@@ -973,7 +1401,8 @@ void setup() {
   web.onNotFound(handleNotFound);
 
   if (!savedSsid.length() || !pairCode.length()) {      // first boot
-    enterWifiSetup();
+    WiFi.mode(WIFI_STA);          // web.begin() needs the network running
+    enterSetup();
     flush();
     web.begin();
     return;
@@ -998,8 +1427,8 @@ void setup() {
 void loop() {
   web.handleClient();
 
-  if (screen == SCREEN_WIFI_SETUP) {
-    dns.processNextRequest();
+  if (inSetup()) {
+    if (screen == SCREEN_WIFI_SETUP) dns.processNextRequest();
     handleTouch();
     if (dirty) flush();
     return;
@@ -1030,6 +1459,6 @@ void loop() {
   }
 
   handleTouch();
-  if (screen != SCREEN_WIFI_SETUP) updateTick();
+  if (screen == SCREEN_HOME || screen == SCREEN_MENU) updateTick();   // never while typing
   if (dirty) flush();
 }
